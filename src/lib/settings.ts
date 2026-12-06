@@ -1,10 +1,14 @@
 /**
- * API-key storage. The key is the user's own OpenAI key, entered in
+ * API-key storage. The key is the user's own Anthropic key, entered in
  * Settings. It lives in localStorage ONLY — never committed, never sent
- * anywhere except to api.openai.com.
+ * anywhere except to api.anthropic.com.
+ *
+ * The storage key changed on the Claude swap (2026-12-06): an old
+ * `humanizeai-openai-key` is deliberately NOT read, so an OpenAI key
+ * can never be sent to Anthropic.
  */
 
-const KEY = 'humanizeai-openai-key'
+const KEY = 'humanizeai-anthropic-key'
 
 export function getApiKey(): string {
   try {
@@ -31,4 +35,4 @@ export function clearApiKey(): void {
   }
 }
 
-export const OPENAI_KEY_URL = 'https://platform.openai.com/api-keys'
+export const ANTHROPIC_KEY_URL = 'https://platform.claude.com/settings/keys'

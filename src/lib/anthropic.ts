@@ -1,18 +1,28 @@
 import { buildSystemPrompt, type Level, type Tone } from './engine.ts'
 
 /**
- * OpenAI client — direct browser calls, no backend, no proxy.
- * Model: gpt-6-luna (chosen by Magdy 2026-11-24; round v6.13 proved it
- * beats flash-lite on both test texts with zero unusable outputs).
- * Temperature 1.0. NOTE: this model rejects `max_tokens` (400) — it
- * takes `max_completion_tokens` instead (verified by live probe).
+ * Anthropic client — direct browser calls, no backend, no proxy.
+ * Model: Claude Sonnet 5.5 (claude-sonnet-5-5, chosen by Magdy 2026-12-06
+ * after the gate reached 13/17; replaced gpt-6-luna).
+ * Temperature 1.0, max_tokens 4096 — the budget the gate rounds used:
+ * Claude spends part of it on internal thinking first, so 1024 came
+ * back empty on 18/34 calls while 4096 returned real text on 20/20.
  * The API key is supplied by the user in Settings and is sent ONLY to
- * api.openai.com — never anywhere else.
+ * api.anthropic.com — never anywhere else.
+ *
+ * Browser note: Anthropic accepts a direct browser (CORS) request only
+ * with the `anthropic-dangerous-direct-browser-access: true` header
+ * (verified live: preflight without it returns 400 "Disallowed CORS
+ * origin"; with it, `access-control-allow-origin: *`). That header is
+ * Anthropic's own opt-in for bring-your-own-key apps, which is exactly
+ * this architecture — the visitor's own key, stored only in their
+ * browser, never on our servers.
  */
 
-const MODEL = 'gpt-6-luna'
-const ENDPOINT = 'https://api.openai.com/v1/chat/completions'
-const MAX_COMPLETION_TOKENS = 2048
+const MODEL = 'claude-sonnet-5-5'
+const ENDPOINT = 'https://api.anthropic.com/v1/messages'
+const ANTHROPIC_VERSION = '2023-06-01'
+const MAX_TOKENS = 4096
 /** Retry delays after a 429/5xx or a network failure (3 retries max). */
 const RETRY_DELAYS_MS = [2000, 8000, 30000]
 
@@ -21,7 +31,7 @@ export interface HumanizeResult {
   /** True when the fidelity guard regenerated once and kept the longer output. */
   regenerated: boolean
   /**
-   * Actual OpenAI tokens spent on this request (both calls when the
+   * Actual Anthropic tokens spent on this request (both calls when the
    * guard regenerated). The proxy uses it for the global daily budget.
    * 0 when unknown (proxy path — the server already accounted for it).
    */
@@ -30,14 +40,17 @@ export interface HumanizeResult {
 
 function extractText(data: unknown): string {
   const d = data as {
-    choices?: Array<{ message?: { content?: string | null }; finish_reason?: string }>
-    error?: { message?: string; type?: string; code?: string }
+    content?: Array<{ type?: string; text?: string }>
+    error?: { message?: string; type?: string }
   }
   if (d?.error) {
-    throw new Error(d.error.message ?? 'OpenAI API error')
+    throw new Error(d.error.message ?? 'Anthropic API error')
   }
-  const choice = d?.choices?.[0]
-  return choice?.message?.content ?? ''
+  const blocks = d?.content ?? []
+  return blocks
+    .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text as string)
+    .join('')
 }
 
 function sleep(ms: number): Promise<void> {
@@ -46,7 +59,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => globalThis.setTimeout(resolve, ms))
 }
 
-async function callOpenAI(
+async function callAnthropic(
   apiKey: string,
   systemPrompt: string,
   input: string,
@@ -59,20 +72,20 @@ async function callOpenAI(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
+          'x-api-key': apiKey,
+          'anthropic-version': ANTHROPIC_VERSION,
+          'anthropic-dangerous-direct-browser-access': 'true',
         },
         body: JSON.stringify({
           model: MODEL,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: input },
-          ],
+          max_tokens: MAX_TOKENS,
           temperature: 1.0,
-          max_completion_tokens: MAX_COMPLETION_TOKENS,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: input }],
         }),
       })
     } catch {
-      lastError = new Error('تعذّر الاتصال بخدمة OpenAI. تأكد من الإنترنت وحاول تاني.')
+      lastError = new Error('تعذّر الاتصال بخدمة Claude. تأكد من الإنترنت وحاول تاني.')
       if (attempt < RETRY_DELAYS_MS.length) {
         await sleep(RETRY_DELAYS_MS[attempt])
         continue
@@ -84,17 +97,20 @@ async function callOpenAI(
       try {
         data = await res.json()
       } catch {
-        throw new Error('وصل رد غير مفهوم من OpenAI. حاول تاني.')
+        throw new Error('وصل رد غير مفهوم من Claude. حاول تاني.')
       }
-      const usage = (data as { usage?: { total_tokens?: number } })?.usage?.total_tokens
-      return { text: extractText(data), usageTokens: typeof usage === 'number' ? usage : 0 }
+      const usage = data as { usage?: { input_tokens?: number; output_tokens?: number } }
+      const usageTokens =
+        (typeof usage?.usage?.input_tokens === 'number' ? usage.usage.input_tokens : 0) +
+        (typeof usage?.usage?.output_tokens === 'number' ? usage.usage.output_tokens : 0)
+      return { text: extractText(data), usageTokens }
     }
     // Retryable: rate limit or server error.
     if ((res.status === 429 || res.status >= 500) && attempt < RETRY_DELAYS_MS.length) {
       await sleep(RETRY_DELAYS_MS[attempt])
       continue
     }
-    let message = `OpenAI request failed (${res.status})`
+    let message = `Anthropic request failed (${res.status})`
     try {
       const data = await res.json()
       const err = (data as { error?: { message?: string } })?.error?.message
@@ -110,7 +126,7 @@ async function callOpenAI(
     error.status = res.status
     throw error
   }
-  throw lastError ?? new Error('OpenAI request failed')
+  throw lastError ?? new Error('Anthropic request failed')
 }
 
 /**
@@ -156,13 +172,13 @@ export async function humanizeText(
 ): Promise<HumanizeResult> {
   const inWords = countWords(input)
   const systemPrompt = buildSystemPrompt(tone, level, arabic, input)
-  const first = await callOpenAI(apiKey, systemPrompt, input)
+  const first = await callAnthropic(apiKey, systemPrompt, input)
   const threshold = arabic ? 80 : 60
   let result: HumanizeResult
   if (countWords(first.text) * 100 >= inWords * threshold) {
     result = { text: first.text, regenerated: false, usageTokens: first.usageTokens }
   } else {
-    const second = await callOpenAI(apiKey, systemPrompt, input)
+    const second = await callAnthropic(apiKey, systemPrompt, input)
     const kept = countWords(second.text) >= countWords(first.text) ? second.text : first.text
     result = { text: kept, regenerated: true, usageTokens: first.usageTokens + second.usageTokens }
   }
@@ -176,7 +192,7 @@ export async function humanizeText(
   // An empty final output must never silently wipe a previous result:
   // surface it as an error so the old output stays on screen.
   if (!result.text.trim()) {
-    throw new Error('OpenAI رجّع رد فاضي. جرّب تاني.')
+    throw new Error('Claude رجّع رد فاضي. جرّب تاني.')
   }
   return result
 }

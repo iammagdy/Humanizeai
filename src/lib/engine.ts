@@ -1,22 +1,20 @@
 /**
  * HumanizeAi engine — prompt layer.
  *
- * Ships the best arms from the experiment rounds (gate 9/17):
- * - English: T49 (v6.49, gpt-5.6-terra) — the v6.35 R prompt minus
- *   REPLACE_LINE, rule 7 ablated, plus the distilled lines L1/L5/L3/
- *   L4/L2; register + frame lines fire only for formal inputs
- *   (markers + formal words >= 2, as in run_openai_v6_49_test.py).
- *   Best EN arm: 3/7 detector passers.
- * - Arabic: AR58 (v6.58, terra) — the v6.55 one-sentence directive
- *   plus "Do not use any commas at all." Best AR arm: 6/7.
+ * Ships the v2 arms from the Claude rounds (gate 13/17, 2026-12-06):
+ * - English: T49v2 — T49 plus the sentence-cap line (never split one
+ *   input sentence into two). Best EN arm: 6/7 pattern passers.
+ * - Arabic: AR58v2 — AR58 plus the connective line (at least three of
+ *   بينما، كما، حيث، إذ، لذلك). Best AR arm: 10/10 pattern passers.
+ * Model: Claude Sonnet 5.5 (claude-sonnet-5-5), temp 1.0, max_tokens 4096.
  *
  * Both prompts are used VERBATIM as the system instruction. Tone and
  * level only append one short line each (Standard/Balanced is what the
  * rounds tested; the other tone/level lines slot into the same place).
  *
- * Do not edit the prompt lines without re-testing — the T49/AR58
- * wordings are the tested artifacts (see files/api-test/
- * run_openai_v6_49_test.py and run_openai_v6_58_test.py).
+ * Do not edit the prompt lines without re-testing — the T49v2/AR58v2
+ * wordings are the tested artifacts (see hidden_files/
+ * claude-gate-test-2026-12-06.md rounds 3-5 and claude-runs/prompts/v2/).
  */
 
 export type Tone = 'standard' | 'academic' | 'simple' | 'formal' | 'flowing'
@@ -197,6 +195,14 @@ const MERGE_AR =
 
 const NO_COMMA_LINE = 'Do not use any commas at all. Write the sentence without commas.'
 
+/** T49v2 (round 3): sentence cap — fixes F1's R3 failure (2/2 draws). */
+const SENTENCE_CAP_LINE =
+  'Never split one input sentence into two sentences: the output must contain no more sentences than the input.'
+
+/** AR58v2 (round 3): connective line — fixes the AR M/L register failures. */
+const CONNECTIVE_LINE =
+  'Use at least three connective words such as بينما، كما، حيث، إذ، لذلك in the single sentence.'
+
 function countWordsLocal(text: string): number {
   const trimmed = text.trim()
   return trimmed === '' ? 0 : trimmed.split(/\s+/).length
@@ -205,18 +211,18 @@ function countWordsLocal(text: string): number {
 /**
  * Full system instruction.
  *
- * English (T49): V6-ablated + tone + level + length line (formal-gated)
+ * English (T49v2): V6-ablated + tone + level + length line (formal-gated)
  * + MERGE_LINE_S4 [+ REGISTER_LINE_V2] + LANDSCAPE_CLAUSE [+ FRAME_LINE_R
- * + FRAME_CARVEOUT] + MUST_BAN + L1 + L5 + L3 + L4 + L2.
- * Arabic (AR58): V6-ablated + tone + level + ARABIC_LINE + MERGE_AR
- * + NO_COMMA_LINE. No length line, no merge line (as tested).
+ * + FRAME_CARVEOUT] + MUST_BAN + L1 + L5 + L3 + L4 + L2 + SENTENCE_CAP_LINE.
+ * Arabic (AR58v2): V6-ablated + tone + level + ARABIC_LINE + MERGE_AR
+ * + NO_COMMA_LINE + CONNECTIVE_LINE. No length line, no merge line (as tested).
  *
  * The v6.24 D2 merge directive and the v6.17 lengthLine/mergeLine helpers
  * are gone — T49 replaces them (MERGE_LINE_S4) by design.
  */
 export function buildSystemPrompt(tone: Tone, level: Level, arabic: boolean, input: string): string {
   if (arabic) {
-    return [V6_ABLATED, TONE_LINES[tone], LEVEL_LINES[level], ARABIC_LINE, MERGE_AR, NO_COMMA_LINE].join('\n\n')
+    return [V6_ABLATED, TONE_LINES[tone], LEVEL_LINES[level], ARABIC_LINE, MERGE_AR, NO_COMMA_LINE, CONNECTIVE_LINE].join('\n\n')
   }
   const formal = isFormalEnglish(input)
   const parts = [
@@ -229,6 +235,6 @@ export function buildSystemPrompt(tone: Tone, level: Level, arabic: boolean, inp
   if (formal) parts.push(REGISTER_LINE_V2)
   parts.push(LANDSCAPE_CLAUSE)
   if (formal) parts.push(FRAME_LINE_R, FRAME_CARVEOUT)
-  parts.push(MUST_BAN, L1_LINE, L5_LINE, L3_LINE, L4_LINE, L2_LINE)
+  parts.push(MUST_BAN, L1_LINE, L5_LINE, L3_LINE, L4_LINE, L2_LINE, SENTENCE_CAP_LINE)
   return parts.join('\n\n')
 }

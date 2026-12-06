@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { DirectionProvider } from '@base-ui/react/direction-provider'
-import { countWords, getProxyErrorCode, humanizeText, humanizeViaProxy } from './lib/openai'
+import { countWords, getProxyErrorCode, humanizeText, humanizeViaProxy } from './lib/anthropic'
 import { isArabic, LEVELS, TONES, type Level, type Tone } from './lib/engine'
 import {
   addSessionUsed,
@@ -71,7 +71,7 @@ export default function App() {
     const key = getApiKey()
     setBusy(true)
     try {
-      // With a key saved, call OpenAI directly (unchanged). Without one,
+      // With a key saved, call Claude directly (unchanged). Without one,
       // use the shared proxy — the visitor never has to enter a key.
       const result = key
         ? await humanizeText(key, input.trim(), tone, level, isArabic(input))

@@ -2,30 +2,31 @@
  * Netlify Function: POST /.netlify/functions/humanize
  *
  * Shared-service proxy — lets visitors humanize WITHOUT entering their
- * own OpenAI key. The key lives ONLY in the OPENAI_API_KEY environment
- * variable (set in the Netlify dashboard); it is never in code, never
- * logged, never returned to the client.
+ * own Anthropic key. The key lives ONLY in the ANTHROPIC_API_KEY
+ * environment variable (set in the Netlify dashboard by Magdy — no key
+ * value is in code, in logs, or returned to the client). Until that
+ * variable is set, the proxy answers 503 PROXY_UNAVAILABLE and only
+ * the visitor's own key path works.
  *
  * Reuses the exact engine as the browser path: buildSystemPrompt
- * (T49 EN / AR58 AR) + the fidelity guard in humanizeText, imported
+ * (T49v2 EN / AR58v2 AR) + the fidelity guard in humanizeText, imported
  * from src/lib — the prompt is never retyped here.
  *
- * Quota protection (Magdy's free quota is 250K tokens/day and a request
- * crossing it is billed IN FULL):
+ * Spending guard (Anthropic is paid per token — Sonnet 5.5 is $2 input
+ * / $10 output per million tokens, thinking billed as output):
  * - max 300 words per request (same as the frontend limit);
  * - max 1,500 words/day per client IP;
- * - max 30,000 OpenAI tokens/day across ALL proxy users, counted from
- *   the API's actual usage figures. A 3,000-token reserve is held per
- *   request before calling OpenAI, so the budget can overshoot by at
- *   most one request's real cost (~5,000 tokens worst case with a
- *   guard regen) — still far under the 250K daily quota.
+ * - max 30,000 Anthropic tokens/day across ALL proxy users, counted
+ *   from the API's actual usage figures. A 3,000-token reserve is held
+ *   per request before calling Anthropic, so the budget can overshoot
+ *   by at most one request's real cost (~5,000 tokens worst case with
+ *   a guard regen) — roughly $0.30/day at most.
  * Why 30,000: one full 1,500-word tester session is ~5-7 calls, i.e.
  * roughly 7K-17K tokens depending on prompt size and regens, so 30K
- * allows ~2-4 full sessions a day while keeping >=88% of the daily
- * free quota for Magdy's own rounds.
+ * allows ~2-4 full sessions a day.
  * Counters persist in Netlify Blobs (store "humanizeai-proxy-usage"),
- * keyed by UTC day (the OpenAI quota resets 00:00 UTC). Client IPs
- * are stored only as a SHA-256 hash, never raw.
+ * keyed by UTC day. Client IPs are stored only as a SHA-256 hash,
+ * never raw.
  *
  * Deploy note: drag-and-drop manual deploys do NOT support Functions —
  * deploy via a linked repo or `netlify deploy --functions=...`.
@@ -33,16 +34,16 @@
 
 import { createHash } from 'node:crypto'
 import { getStore } from '@netlify/blobs'
-import { countWords, humanizeText, type HumanizeResult } from '../../src/lib/openai.ts'
+import { countWords, humanizeText, type HumanizeResult } from '../../src/lib/anthropic.ts'
 import { isArabic, LEVELS, TONES, type Level, type Tone } from '../../src/lib/engine.ts'
 
 /** Max words per request — same as the frontend limit. */
 const MAX_WORDS_PER_REQUEST = 300
 /** Max words per client IP per UTC day (≈ one full session). */
 const IP_DAILY_WORD_BUDGET = 1500
-/** Max OpenAI tokens across ALL proxy users per UTC day. */
+/** Max Anthropic tokens across ALL proxy users per UTC day. */
 const GLOBAL_DAILY_TOKEN_BUDGET = 30000
-/** Tokens held in reserve per request before calling OpenAI. */
+/** Tokens held in reserve per request before calling Anthropic. */
 const RESERVE_TOKENS_PER_REQUEST = 3000
 
 const BLOB_STORE = 'humanizeai-proxy-usage'
@@ -130,8 +131,8 @@ export default async (req: Request, context: { ip?: string }): Promise<Response>
 
   // Key check first: without it the service is simply not configured.
   // No key details, no stack trace, ever. Trim: a pasted value can
-  // carry trailing whitespace, which OpenAI rejects with a 401.
-  const apiKey = process.env.OPENAI_API_KEY?.trim()
+  // carry trailing whitespace, which Anthropic rejects with a 401.
+  const apiKey = process.env.ANTHROPIC_API_KEY?.trim()
   if (!apiKey) {
     return json(503, err('PROXY_UNAVAILABLE', 'Shared humanize service is not configured.'))
   }
@@ -162,11 +163,11 @@ export default async (req: Request, context: { ip?: string }): Promise<Response>
     // Never forward the provider's error body — it can leak details.
     // Log only the HTTP status: 401 = key rejected, 404 = no access to
     // the model, none = the request never got an answer (network). The
-    // status is attached by callOpenAI; the message itself is never
+    // status is attached by callAnthropic; the message itself is never
     // logged because it can contain key material.
     const status = (e as { status?: unknown } | null)?.status
     console.error(
-      'humanize proxy: OpenAI call failed',
+      'humanize proxy: Anthropic call failed',
       typeof status === 'number' ? `status=${status}` : 'status=none',
     )
     return json(502, err('PROXY_UNAVAILABLE', 'Shared humanize service is unavailable right now.'))
