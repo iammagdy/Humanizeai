@@ -205,7 +205,7 @@ export async function humanizeText(
 
 const PROXY_ENDPOINT = '/.netlify/functions/humanize'
 
-export type ProxyErrorCode = 'PROXY_LIMIT' | 'PROXY_UNAVAILABLE'
+export type ProxyErrorCode = 'PROXY_LIMIT' | 'PROXY_UNAVAILABLE' | 'PIN_REQUIRED'
 
 /** Error carrying a machine-readable proxy code (App maps it to UI text). */
 export function proxyError(code: ProxyErrorCode): Error {
@@ -216,25 +216,31 @@ export function proxyError(code: ProxyErrorCode): Error {
 
 export function getProxyErrorCode(e: unknown): ProxyErrorCode | undefined {
   const code = (e as { code?: unknown } | null)?.code
-  return code === 'PROXY_LIMIT' || code === 'PROXY_UNAVAILABLE' ? code : undefined
+  return code === 'PROXY_LIMIT' || code === 'PROXY_UNAVAILABLE' || code === 'PIN_REQUIRED'
+    ? code
+    : undefined
 }
 
 /**
  * Humanize through the shared proxy. The server applies the same prompt
  * and fidelity guard, so the result shape matches the direct path.
+ * `pin` is the visitor's stored PIN ('' when none): the server checks
+ * it against HUMANIZE_PIN first and answers 403 PIN_REQUIRED on a
+ * mismatch, before any Anthropic call.
  */
 export async function humanizeViaProxy(
   input: string,
   tone: Tone,
   level: Level,
   arabic: boolean,
+  pin = '',
 ): Promise<HumanizeResult> {
   let res: Response
   try {
     res = await fetch(PROXY_ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: input, tone, level, arabic }),
+      body: JSON.stringify({ text: input, tone, level, arabic, pin }),
     })
   } catch {
     throw proxyError('PROXY_UNAVAILABLE')
@@ -247,6 +253,7 @@ export async function humanizeViaProxy(
   }
   if (!res.ok) {
     const code = (data as { error?: { code?: string } })?.error?.code
+    if (code === 'PIN_REQUIRED') throw proxyError('PIN_REQUIRED')
     throw proxyError(code === 'DAILY_LIMIT' ? 'PROXY_LIMIT' : 'PROXY_UNAVAILABLE')
   }
   const d = data as { text?: unknown; regenerated?: unknown }
@@ -254,4 +261,38 @@ export async function humanizeViaProxy(
     throw proxyError('PROXY_UNAVAILABLE')
   }
   return { text: d.text, regenerated: d.regenerated === true, usageTokens: 0 }
+}
+
+/**
+ * Verify a PIN against the server without spending anything: the
+ * function answers from its `checkPin` branch (no Anthropic call, no
+ * usage counters). Returns true when the PIN matches — or when no PIN
+ * is configured on the server (dev mode, gate open).
+ *
+ * Fail-open on purpose, and only for this UX check: if the endpoint
+ * is unreachable (local dev / preview, where the function does not
+ * exist) or answers anything other than 403, the UI unlocks — the
+ * server still enforces the PIN on every humanize call, so a wrong
+ * PIN can never reach Anthropic through the proxy. Only a 403
+ * PIN_REQUIRED means "a PIN is configured and this one is wrong".
+ */
+export async function checkPin(pin: string): Promise<boolean> {
+  let res: Response
+  try {
+    res = await fetch(PROXY_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ checkPin: true, pin }),
+    })
+  } catch {
+    return true
+  }
+  if (res.status === 403) return false
+  if (!res.ok) return true
+  try {
+    const data = await res.json()
+    return (data as { ok?: unknown })?.ok === true
+  } catch {
+    return true
+  }
 }

@@ -12,6 +12,18 @@
  * (T49v2 EN / AR58v2 AR) + the fidelity guard in humanizeText, imported
  * from src/lib — the prompt is never retyped here.
  *
+ * PIN gate (server-enforced): the shared service is protected by a
+ * 4-digit PIN so nobody who finds the link can burn the Anthropic
+ * credit. The PIN value lives ONLY in the HUMANIZE_PIN environment
+ * variable (set in the Netlify dashboard) — it is never in code, in
+ * logs, or returned to the client. The frontend sends the typed PIN
+ * in the request body; this function compares it against the env var.
+ * If HUMANIZE_PIN is not set, the gate is open (dev mode). The PIN is
+ * checked FIRST, before text validation and before any Anthropic call,
+ * so a wrong PIN burns zero tokens. `checkPin: true` in the body is a
+ * lightweight verification branch: it answers whether the PIN matches
+ * without calling Anthropic and without touching usage counters.
+ *
  * Spending guard (Anthropic is paid per token — Sonnet 5.5 is $2 input
  * / $10 output per million tokens, thinking billed as output):
  * - max 300 words per request (same as the frontend limit);
@@ -120,7 +132,33 @@ export default async (req: Request, context: { ip?: string }): Promise<Response>
   } catch {
     return json(400, err('BAD_REQUEST', 'Request body must be JSON.'))
   }
-  const { text, tone, level } = (body ?? {}) as { text?: unknown; tone?: unknown; level?: unknown }
+  const { text, tone, level, pin, checkPin } = (body ?? {}) as {
+    text?: unknown
+    tone?: unknown
+    level?: unknown
+    pin?: unknown
+    checkPin?: unknown
+  }
+
+  // PIN gate FIRST: before text validation and before any Anthropic
+  // call, so a wrong PIN burns zero tokens. The PIN value is never
+  // logged and never echoed back — only match / no-match is reported.
+  // No HUMANIZE_PIN configured = gate open (dev mode).
+  const configuredPin = process.env.HUMANIZE_PIN?.trim()
+  const pinMatches =
+    configuredPin !== undefined &&
+    configuredPin !== '' &&
+    typeof pin === 'string' &&
+    pin.trim() === configuredPin
+  if (checkPin === true) {
+    return pinMatches || !configuredPin
+      ? json(200, { ok: true })
+      : json(403, err('PIN_REQUIRED', 'A PIN is required to use the shared service.'))
+  }
+  if (configuredPin && !pinMatches) {
+    return json(403, err('PIN_REQUIRED', 'A PIN is required to use the shared service.'))
+  }
+
   if (typeof text !== 'string' || !text.trim()) {
     return json(400, err('BAD_REQUEST', 'Text is required.'))
   }
