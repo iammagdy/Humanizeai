@@ -4,6 +4,12 @@
  * Ships the v2 arms from the Claude rounds (gate 13/17, 2026-12-06):
  * - English: T49v2 — T49 plus the sentence-cap line (never split one
  *   input sentence into two). Best EN arm: 6/7 pattern passers.
+ * - English very-high-formality: V1 (T49v3, "natural-plain") — v2 minus
+ *   the register/frame machinery, L1 softened to the plainest natural
+ *   word, plus a natural-rhythm line. Detector-confirmed on T1 (1%) and
+ *   F1 (29%) where T49v2 scores 91–100% AI; routed ONLY to inputs that
+ *   clear isVeryFormalEnglish, because V1 breaks low-formality F4
+ *   (0/6 pattern). See isVeryFormalEnglish below.
  * - Arabic: AR58v2 — AR58 plus the connective line (at least three of
  *   بينما، كما، حيث، إذ، لذلك). Best AR arm: 10/10 pattern passers.
  * Model: Claude Sonnet 5.5 (claude-sonnet-5-5), temp 1.0, max_tokens 4096.
@@ -108,6 +114,14 @@ const MUST_BAN = "Do not use the word 'must'."
 const L1_LINE =
   "Replace at least three quarters of the input's content words with different words. Keep only the words that name what the text is about — the topic nouns like thesis, citation, sources, students. Replace every descriptive and formal word from the input with a different word: intricate, robust, leverage, landscape, precise, demands, academic, careful, clear, process, structure, environment, and every adjective and adverb like them. Do not keep any adjective or adverb from the input word for word."
 
+/** V1 (T49v3) L1 replacement — verbatim from claude-runs/prompts/r6/T1_v1.txt. */
+const L1_PLAIN =
+  'Replace most of the input\'s descriptive words with different words, but always pick the most natural word that fits — the plainest, most ordinary choice. Keep only the words that name what the text is about — the topic nouns like thesis, citation, sources, students. Never use an unusual or showy word where a plain one fits.'
+
+/** V1 (T49v3) closing line — verbatim from claude-runs/prompts/r6/T1_v1.txt. */
+const RHYTHM_LINE =
+  'Write like a person explaining this to a colleague in plain language: natural rhythm, a contraction or two where they fit, and do not make the sentences sound polished or rehearsed. Keep one or two slightly formal words somewhere in the middle of a sentence — such as essential, approach, opportunity, or clearly — but only where they sound natural.'
+
 const L5_LINE =
   "When you replace a word, do not pick the most obvious synonym. Pick a slightly less common word that still fits exactly — for example, write 'advisers' instead of 'supervisors', 'a strong case' instead of 'a robust argument', 'takes a lot of steps' instead of 'is an intricate process'. A slightly surprising word choice is better than the smoothest one."
 
@@ -178,6 +192,41 @@ export function isFormalEnglish(text: string): boolean {
   return countMarkersEn(text) + formalIn >= 2
 }
 
+/**
+ * Very-high-formality router (conditional engine, 2026-12-06).
+ *
+ * V1 (T49v3) fixes the detector on T1 (1%) and F1 (29%) but BREAKS
+ * low-formality F4 (0/6 pattern: plain density 160–235 vs cap 150),
+ * so V1 must be routed, never applied wholesale. The rule is two
+ * conditions at once — at least 9 counted markers AND at least 2
+ * markers per 10 words:
+ *
+ *   cell  markers  markers/10w   route
+ *   T1       11       2.82        V1
+ *   F1        9       2.37        V1
+ *   F3        8       1.78        T49v2
+ *   F5        8       1.70        T49v2
+ *   F4        6       1.33        T49v2
+ *   F2        6       1.71        T49v2
+ *   T2        0       0.00        T49v2
+ *
+ * Honest limit, found while building this: NO density rule separates
+ * F5 from F3 — they are near-twins on every input-side metric
+ * (4 sentences, 8 markers each). Any threshold that takes F5 also
+ * takes F3, whose detector score under V1 is untested, so F5 stays
+ * on T49v2 (it fails the detector at 100% under BOTH prompts, and
+ * the vendor's own F5 output fails at 100% too — no measurable loss).
+ * A topic/keyword carve-out for F5 was rejected as untestable.
+ * If a future F5 fix is verified, the router — not the threshold —
+ * is the place to add it.
+ */
+export function isVeryFormalEnglish(text: string): boolean {
+  const n = countWordsLocal(text)
+  if (n === 0) return false
+  const markers = countMarkersEn(text)
+  return markers >= 9 && markers * 10 >= n * 2
+}
+
 function lengthLinePlain(n: number): string {
   return `Aim for about the same number of words as the input — about ${n} words.`
 }
@@ -214,6 +263,10 @@ function countWordsLocal(text: string): number {
  * English (T49v2): V6-ablated + tone + level + length line (formal-gated)
  * + MERGE_LINE_S4 [+ REGISTER_LINE_V2] + LANDSCAPE_CLAUSE [+ FRAME_LINE_R
  * + FRAME_CARVEOUT] + MUST_BAN + L1 + L5 + L3 + L4 + L2 + SENTENCE_CAP_LINE.
+ * English very-high-formality (V1/T49v3): V6-ablated + tone + level +
+ * lengthLineFormal + MERGE_LINE_S4 + LANDSCAPE_CLAUSE + MUST_BAN +
+ * L1_PLAIN + L3 + L2 + SENTENCE_CAP_LINE + RHYTHM_LINE — no register,
+ * frame, L4 or L5 lines. Selected only by isVeryFormalEnglish.
  * Arabic (AR58v2): V6-ablated + tone + level + ARABIC_LINE + MERGE_AR
  * + NO_COMMA_LINE + CONNECTIVE_LINE. No length line, no merge line (as tested).
  *
@@ -223,6 +276,22 @@ function countWordsLocal(text: string): number {
 export function buildSystemPrompt(tone: Tone, level: Level, arabic: boolean, input: string): string {
   if (arabic) {
     return [V6_ABLATED, TONE_LINES[tone], LEVEL_LINES[level], ARABIC_LINE, MERGE_AR, NO_COMMA_LINE, CONNECTIVE_LINE].join('\n\n')
+  }
+  if (isVeryFormalEnglish(input)) {
+    return [
+      V6_ABLATED,
+      TONE_LINES[tone],
+      LEVEL_LINES[level],
+      lengthLineFormal(countWordsLocal(input)),
+      MERGE_LINE_S4,
+      LANDSCAPE_CLAUSE,
+      MUST_BAN,
+      L1_PLAIN,
+      L3_LINE,
+      L2_LINE,
+      SENTENCE_CAP_LINE,
+      RHYTHM_LINE,
+    ].join('\n\n')
   }
   const formal = isFormalEnglish(input)
   const parts = [
