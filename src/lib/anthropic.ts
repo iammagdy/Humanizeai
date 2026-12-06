@@ -198,12 +198,23 @@ export async function humanizeText(
 }
 
 // ---------------------------------------------------------------------------
-// Shared-service proxy (Netlify Function). Used only when the user has NO
-// key saved in Settings — visitors can humanize without entering a key.
-// With a key saved, the direct path above is used unchanged.
+// Shared-service proxy. Used only when the user has NO key saved in
+// Settings — visitors can humanize without entering a key. With a key
+// saved, the direct path above is used unchanged.
 // ---------------------------------------------------------------------------
 
-const PROXY_ENDPOINT = '/.netlify/functions/humanize'
+/**
+ * Proxy path, per host: Vercel serves the same proxy at /api/humanize;
+ * Netlify (and local dev) at /.netlify/functions/humanize. The host is
+ * read at request time so the same build works on both hosts.
+ */
+function proxyEndpoint(): string {
+  const loc = (globalThis as { location?: { hostname?: unknown } }).location
+  if (typeof loc?.hostname === 'string' && loc.hostname.endsWith('.vercel.app')) {
+    return '/api/humanize'
+  }
+  return '/.netlify/functions/humanize'
+}
 
 export type ProxyErrorCode = 'PROXY_LIMIT' | 'PROXY_UNAVAILABLE' | 'PIN_REQUIRED'
 
@@ -237,7 +248,7 @@ export async function humanizeViaProxy(
 ): Promise<HumanizeResult> {
   let res: Response
   try {
-    res = await fetch(PROXY_ENDPOINT, {
+    res = await fetch(proxyEndpoint(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: input, tone, level, arabic, pin }),
@@ -279,7 +290,7 @@ export async function humanizeViaProxy(
 export async function checkPin(pin: string): Promise<boolean> {
   let res: Response
   try {
-    res = await fetch(PROXY_ENDPOINT, {
+    res = await fetch(proxyEndpoint(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ checkPin: true, pin }),
